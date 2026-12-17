@@ -33,6 +33,7 @@ import inspect
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -629,6 +630,37 @@ def is_installed_at_locked_version(
         return False
 
     return True  # local libs are always "installed"
+
+
+def _library_copies(libdeps_dir: Path, lib_entry: dict[str, Any]) -> list[Path]:
+    """Every directory in ``libdeps_dir`` holding the locked library, at any version.
+
+    A copy is matched by the name in its ``.piopm``, or (git checkouts may have none) by a
+    directory named after the library: ``<name>``, ``<name>@<version>`` or ``<name>@src-<hash>``.
+    """
+    if not libdeps_dir.is_dir():
+        return []
+    names = {str(lib_entry["name"]), str(lib_entry.get("dir") or lib_entry["name"])}
+    copies = []
+    for lib_dir in sorted(libdeps_dir.iterdir()):
+        if not lib_dir.is_dir():
+            continue
+        if lib_dir.name in names or lib_dir.name.split("@", 1)[0] in names:
+            copies.append(lib_dir)
+            continue
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            if json.loads((lib_dir / ".piopm").read_text()).get("name") in names:
+                copies.append(lib_dir)
+    return copies
+
+
+def _remove_library_copies(copies: list[Path], why: str) -> None:
+    for lib_dir in copies:
+        print(f"  Removing {lib_dir.name}: {why}")
+        if lib_dir.is_symlink():
+            lib_dir.unlink()
+        else:
+            shutil.rmtree(lib_dir)
 
 
 # ── Commands ─────────────────────────────────────────────────────────────────
@@ -1455,9 +1487,6 @@ def restore(project_dir: Path, envs: list[str]) -> int:
         else:
             print(f"  Platform for {env_name}: env has no locked platform; run capture")
 
-        for duplicate in duplicate_problems(find_duplicate_libraries(project_dir, env_name)):
-            print(f"  Warning: {duplicate}", file=sys.stderr)
-
         libraries = lockdata["envs"][env_name]["libraries"]
         print(f"Restoring {len(libraries)} libraries for {env_name}...")
 
@@ -1467,6 +1496,8 @@ def restore(project_dir: Path, envs: list[str]) -> int:
         lib_deps = _installable_lib_deps(_env_lib_deps(project_dir, env_name))
         git_specs = _lib_deps_by_git_url(lib_deps)
 
+        libdeps_dir = project_dir / ".pio" / "libdeps" / env_name
+        locked_names = [lib["name"] for lib in libraries]
         skip_count = 0
         install_count = 0
 
@@ -1497,18 +1528,34 @@ def restore(project_dir: Path, envs: list[str]) -> int:
             if lib["type"] == "local":
                 continue
 
-            if is_installed_at_locked_version(project_dir, env_name, lib):
-                skip_count += 1
-                continue
-
             declared = (
                 git_specs.get(_normalize_git_url(str(lib["url"])))
                 if lib["type"] == "git" and lib.get("url") and lib.get("sha")
                 else None
             )
+            # A copy at another version (say, from a build run before restore) stays put, and
+            # PlatformIO installs the locked one beside it as <name>@<version>: both would be
+            # locked by the next capture. A declared git library is moved in place instead.
+            # A name the lock lists more than once keeps all its copies (the lock wants them).
+            copies = (
+                []
+                if declared or locked_names.count(lib["name"]) > 1
+                else _library_copies(libdeps_dir, lib)
+            )
+            locked = f"{lib['name']} is locked at {lib.get('version') or str(lib.get('sha'))[:12]}"
+
+            if is_installed_at_locked_version(project_dir, env_name, lib):
+                locked_dir = libdeps_dir / str(lib["dir"]) if lib.get("dir") else None
+                if locked_dir is not None and locked_dir.is_dir():
+                    strays = [c for c in copies if c != locked_dir]
+                    _remove_library_copies(strays, f"{locked}, in {locked_dir.name}")
+                skip_count += 1
+                continue
+
             spec = declared or _lib_install_spec(lib)
             if spec is None:
                 continue
+            _remove_library_copies(copies, locked)
             if not install(lib["name"], spec):
                 return 1
             if declared and not _move_checkout_to(project_dir, env_name, lib):
@@ -1523,6 +1570,9 @@ def restore(project_dir: Path, envs: list[str]) -> int:
                 install_count += 1
 
         print(f"  Done: {install_count} installed, {skip_count} already up-to-date")
+        # Copies restore can't remove (a library the lock doesn't list, or a declared git one).
+        for duplicate in duplicate_problems(find_duplicate_libraries(project_dir, env_name)):
+            print(f"  Warning: {duplicate}", file=sys.stderr)
 
     return 0
 

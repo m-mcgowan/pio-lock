@@ -5,6 +5,16 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-17
+
+### Fixed
+- `restore` left a library that was already installed at another version in place, for example
+  one a build or `pio pkg install` had installed before restore by resolving a dependency's
+  range to the newest release. PlatformIO then installed the locked version beside it as
+  `<name>@<version>`, so both copies were built and the next `capture` locked both. `restore`
+  now removes the other copies first, so the locked version lands in its locked directory. A
+  library the lock lists more than once keeps all its copies.
+
 ## [0.4.5] - 2026-11-18
 
 ### Fixed

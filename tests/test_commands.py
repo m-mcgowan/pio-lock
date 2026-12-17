@@ -913,3 +913,104 @@ class TestRestoreMatchesLibDeps:
         )
         assert pio_lock.restore(tmp_project, ["testenv"]) == 0
         assert self._installs(mock_git_commands) == ["file://lib/ble_serial", "file://lib/units"]
+
+
+_NIMBLE_LOCK = {
+    "name": "NimBLE-Arduino",
+    "type": "registry",
+    "version": "2.5.2",
+    "owner": "h2zero",
+    "dir": "NimBLE-Arduino",
+}
+
+
+class TestRestoreReplacesOtherCopies:
+    """A library already in libdeps at another version (from a build or `pio pkg install` run
+    before restore, which resolves a dependency's range to the newest release) stayed where it
+    was: PlatformIO installed the locked version beside it as <name>@<version>, and capture then
+    locked both. Restore removes every other copy, so the locked one lands in the locked dir.
+    """
+
+    def _restore(self, project):
+        (project / "platformio.ini").write_text(
+            "[env:testenv]\nplatform = espressif32\nboard = esp32dev\n"
+        )
+        write_lockfile(project, {"testenv": [dict(_NIMBLE_LOCK)]})
+        return pio_lock.restore(project, ["testenv"])
+
+    def _libdeps(self, project):
+        return sorted(p.name for p in (project / ".pio" / "libdeps" / "testenv").iterdir())
+
+    def _installs(self, log):
+        return [c[c.index("--library") + 1] for c in log if c[:3] == ["pio", "pkg", "install"]]
+
+    def test_a_newer_copy_in_the_locked_dir_is_removed_before_installing(
+        self, tmp_project, make_registry_lib, mock_git_commands
+    ):
+        make_registry_lib("testenv", "NimBLE-Arduino", "2.6.0", "h2zero", project_dir=tmp_project)
+        assert self._restore(tmp_project) == 0
+        assert self._libdeps(tmp_project) == []
+        assert self._installs(mock_git_commands) == ["h2zero/NimBLE-Arduino @ ==2.5.2"]
+
+    def test_a_locked_copy_beside_another_version_is_reinstalled_in_the_locked_dir(
+        self, tmp_project, make_registry_lib, mock_git_commands
+    ):
+        make_registry_lib("testenv", "NimBLE-Arduino", "2.6.0", "h2zero", project_dir=tmp_project)
+        make_registry_lib(
+            "testenv",
+            "NimBLE-Arduino",
+            "2.5.2",
+            "h2zero",
+            project_dir=tmp_project,
+            dir_name="NimBLE-Arduino@2.5.2",
+        )
+        assert self._restore(tmp_project) == 0
+        assert self._libdeps(tmp_project) == []
+        assert self._installs(mock_git_commands) == ["h2zero/NimBLE-Arduino @ ==2.5.2"]
+
+    def test_a_stray_copy_beside_the_locked_one_is_removed(
+        self, tmp_project, make_registry_lib, mock_git_commands
+    ):
+        make_registry_lib("testenv", "NimBLE-Arduino", "2.5.2", "h2zero", project_dir=tmp_project)
+        make_registry_lib(
+            "testenv",
+            "NimBLE-Arduino",
+            "2.6.0",
+            "h2zero",
+            project_dir=tmp_project,
+            dir_name="NimBLE-Arduino@2.6.0",
+        )
+        assert self._restore(tmp_project) == 0
+        assert self._libdeps(tmp_project) == ["NimBLE-Arduino"]
+        assert self._installs(mock_git_commands) == []
+
+    def test_other_libraries_are_left_alone(
+        self, tmp_project, make_registry_lib, mock_git_commands
+    ):
+        make_registry_lib("testenv", "NimBLE-Arduino", "2.5.2", "h2zero", project_dir=tmp_project)
+        make_registry_lib("testenv", "NuS-NimBLE-Serial", "4.2.1", project_dir=tmp_project)
+        assert self._restore(tmp_project) == 0
+        assert self._libdeps(tmp_project) == ["NimBLE-Arduino", "NuS-NimBLE-Serial"]
+
+    def test_a_library_locked_twice_keeps_both_copies(
+        self, tmp_project, make_registry_lib, mock_git_commands
+    ):
+        make_registry_lib("testenv", "NimBLE-Arduino", "2.6.0", "h2zero", project_dir=tmp_project)
+        make_registry_lib(
+            "testenv",
+            "NimBLE-Arduino",
+            "2.5.2",
+            "h2zero",
+            project_dir=tmp_project,
+            dir_name="NimBLE-Arduino@2.5.2",
+        )
+        (tmp_project / "platformio.ini").write_text(
+            "[env:testenv]\nplatform = espressif32\nboard = esp32dev\n"
+        )
+        other = dict(_NIMBLE_LOCK, version="2.6.0", dir="NimBLE-Arduino")
+        write_lockfile(
+            tmp_project, {"testenv": [dict(_NIMBLE_LOCK, dir="NimBLE-Arduino@2.5.2"), other]}
+        )
+        assert pio_lock.restore(tmp_project, ["testenv"]) == 0
+        assert self._libdeps(tmp_project) == ["NimBLE-Arduino", "NimBLE-Arduino@2.5.2"]
+        assert self._installs(mock_git_commands) == []
