@@ -663,6 +663,57 @@ class TestUpdate:
         assert "edited" not in out
         assert "platformio.ini changed" not in out
 
+    def _lock_foo_and_bar(self, tmp_path):
+        from tests.conftest import write_lockfile
+
+        write_lockfile(
+            tmp_path,
+            {
+                "test": [
+                    {"name": "Foo", "type": "registry", "version": "1.0.0", "owner": "acme"},
+                    {"name": "Bar", "type": "registry", "version": "3.0.0", "owner": "acme"},
+                ]
+            },
+        )
+
+    def test_update_refuses_when_locked_libraries_are_not_installed(
+        self, tmp_path, mock_pio, capsys
+    ):
+        # The re-capture records what's installed: in an env whose libraries aren't installed
+        # it would lock only the updated library and its dependencies, dropping Bar.
+        (tmp_path / "platformio.ini").write_text(self.INI)
+        self._lock_foo_and_bar(tmp_path)
+        lock_before = (tmp_path / "pio.lock.json").read_text()
+        self._foo(mock_pio)
+        rc = pio_lock.update(tmp_path, ["test"], lock_only=True)
+        assert rc == 1
+        assert mock_pio.pio_commands() == []
+        assert mock_pio.captured_envs == []
+        assert (tmp_path / "pio.lock.json").read_text() == lock_before
+        err = capsys.readouterr().err
+        assert "env 'test' locks 2 libraries that aren't installed (Bar, Foo)" in err
+        assert "pio-lock restore -e test" in err
+
+    def test_update_dry_run_warns_about_uninstalled_locked_libraries(
+        self, tmp_path, mock_pio, capsys
+    ):
+        (tmp_path / "platformio.ini").write_text(self.INI)
+        self._lock_foo_and_bar(tmp_path)
+        self._foo(mock_pio)
+        assert pio_lock.update(tmp_path, ["test"], dry_run=True) == 0
+        assert "Warning: env 'test' locks 2 libraries" in capsys.readouterr().err
+
+    def test_update_proceeds_when_locked_libraries_are_installed(
+        self, tmp_path, mock_pio, make_registry_lib
+    ):
+        (tmp_path / "platformio.ini").write_text(self.INI)
+        self._lock_foo_and_bar(tmp_path)
+        make_registry_lib("test", "Foo", "1.0.0", "acme")
+        make_registry_lib("test", "Bar", "3.0.0", "acme")
+        self._foo(mock_pio)
+        assert pio_lock.update(tmp_path, ["test"], lock_only=True) == 0
+        assert mock_pio.captured_envs == [["test"]]
+
     def test_update_bare_library_changes_lock_only(self, tmp_path, mock_pio, capsys):
         ini = "[env:test]\nlib_deps =\n    acme/Foo\n"
         (tmp_path / "platformio.ini").write_text(ini)

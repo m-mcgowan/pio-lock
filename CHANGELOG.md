@@ -5,6 +5,15 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-31
+
+### Fixed
+- `update` in an env whose locked libraries weren't installed replaced the env's library list
+  with just the updated library and its dependencies, and exited 0. The re-capture after the
+  update records what's installed, and the 0.4.5 guard only caught an env with nothing
+  installed. `update` now refuses such an env before changing anything, naming the libraries
+  and saying to run `pio-lock restore -e <env>` first; `--dry-run` warns.
+
 ## [0.4.6] - 2026-12-17
 
 ### Fixed

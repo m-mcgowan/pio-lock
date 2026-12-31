@@ -1,6 +1,6 @@
 [project]
 name = "pio-lock"
-version = "0.4.6"
+version = "0.4.7"
 description = "PlatformIO dependency lockfile tool for reproducible builds"
 readme = "README.md"
 license = "MIT"

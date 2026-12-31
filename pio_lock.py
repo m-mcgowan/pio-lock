@@ -4164,6 +4164,20 @@ def update(
     for line in plan.outside:
         print(line)
     affected = list(dict.fromkeys(move.env for move in plan.moves))
+    # The re-capture records what's installed. In an env whose locked libraries aren't all
+    # installed, it would keep only the updated ones (and their dependencies).
+    uninstalled = _uninstalled_locked_libraries(project_dir, affected)
+    for env, names in uninstalled.items():
+        level = "Warning" if dry_run else "Error"
+        print(
+            f"{level}: env '{env}' locks {len(names)} libraries that aren't installed "
+            f"({', '.join(names)}); updating it would drop them from {LOCKFILE_NAME}. "
+            f"Install them first: pio-lock restore -e {env}",
+            file=sys.stderr,
+        )
+    if uninstalled and not dry_run:
+        print("Nothing was changed.", file=sys.stderr)
+        return 1
     notes = _shared_section_notes(project_dir, list(edits.values()), envs) if edits else []
     if dry_run or not plan.moves:
         for note in notes:
@@ -4201,6 +4215,34 @@ def update(
     if applied:
         print(f"platformio.ini changed — review and commit it with {LOCKFILE_NAME}")
     return 0
+
+
+def _uninstalled_locked_libraries(project_dir: Path, envs: list[str]) -> dict[str, list[str]]:
+    """For each of ``envs``, the locked libraries with no copy in ``.pio/libdeps/<env>``.
+
+    Libraries from the project's own tree (``local``) are left out, and so are envs with no
+    lock. Envs where everything is installed (at any version) are omitted.
+    """
+    lockfile_path = project_dir / LOCKFILE_NAME
+    if not lockfile_path.exists():
+        return {}
+    try:
+        locked_envs = load_lockfile(lockfile_path).get("envs", {})
+    except (OSError, ValueError):
+        return {}
+    result: dict[str, list[str]] = {}
+    for env in envs:
+        libdeps_dir = project_dir / ".pio" / "libdeps" / env
+        names = sorted(
+            {
+                str(lib["name"])
+                for lib in locked_envs.get(env, {}).get("libraries", [])
+                if lib.get("type") != "local" and not _library_copies(libdeps_dir, lib)
+            }
+        )
+        if names:
+            result[env] = names
+    return result
 
 
 def _keep_platform_specs(

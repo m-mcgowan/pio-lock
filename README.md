@@ -327,6 +327,8 @@ To resolve either, make the requirements agree so only one copy is installed, th
 - With `--lock-only`, a library never moves outside what its `lib_deps` spec allows — past the range, off an exact pin (`@1.0.0`), or to another git tag — because a plain `pio run` still enforces `lib_deps` and would install a second, matching copy. Such a move is reported with `edit the ini (or drop --lock-only)` and not made; moves within the range still happen. Platforms can move with `--lock-only`: `pio.lock.ini` overrides their spec.
 - If the edited line sits in a section other envs share (`[env]`, or a base section), `update` names those envs and tells you to run `pio-lock update -e <env>` for them, so their locks catch up.
 - Old git checkouts are cleaned up after a move.
+- `update` re-captures each env it moves, from what's installed. It refuses an env whose locked libraries aren't all installed (that capture would drop them) and says to run `pio-lock restore -e <env>` first; `--dry-run` warns instead.
+- Moving a library also records the dependencies its new version brings in: if it requires a newer version of another library, that library moves in the lock too.
 - An env whose `platform =` changed since the last capture isn't held at its old locked platform: `update` records the platform your spec now resolves to, or, if that isn't installed, keeps the old lock and says to run `pio-lock capture --install -e <env>`.
 
 | Flag | Effect |
